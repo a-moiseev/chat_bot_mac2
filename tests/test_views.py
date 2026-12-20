@@ -7,7 +7,7 @@ from django.test import Client
 from django.utils import timezone
 from urllib.parse import urlencode
 
-from bot.models import Payment, Subscription
+from bot.models import Payment, Subscription, TelegramProfile
 from bot.services.payment_token import generate_payment_token
 from bot.services.prodamus_service import ProdamusService
 from bot.views import RU_MONTHS, _format_date_ru
@@ -921,3 +921,168 @@ class TestFormatDateRu:
         dt = timezone.make_aware(datetime(2026, 3, 7))
         result = _format_date_ru(dt)
         assert result.startswith("7 ")  # не "07"
+
+
+@pytest.mark.django_db
+class TestWebhookSubscriptionEvents:
+    """Деактивация, реактивация и первый платеж без subscription-полей"""
+
+    _sign = TestProdamusWebhook._sign
+    _post_webhook = TestProdamusWebhook._post_webhook
+
+    def _event(self, code, profile=None, **extra):
+        data = {
+            "order_num": "ORDER_EVT_001",
+            "subscription[type]": "notification",
+            "subscription[notification_code]": code,
+            "customer_extra": str(profile.telegram_id) if profile else "",
+            **extra,
+        }
+        return self._post_webhook(Client(), data, self._sign(data))
+
+    def test_deactivation_unknown_profile(self):
+        response = self._event("deactivation", customer_extra="test data")
+
+        assert response.status_code == 200
+
+    def test_deactivation_finds_profile_by_subscription_id(
+        self, subscribed_profile, premium_subscription
+    ):
+        Payment.objects.create(
+            telegram_profile=subscribed_profile,
+            subscription_plan=premium_subscription,
+            order_id="ORDER_FIRST",
+            amount=300,
+            status="success",
+            subscription_id="SUB_42",
+        )
+
+        response = self._event("deactivation", **{"subscription[id]": "SUB_42"})
+
+        assert response.status_code == 200
+        subscribed_profile.refresh_from_db()
+        assert subscribed_profile.is_subscribed is False
+
+    def test_reactivation_uses_next_payment_date(self, expired_profile):
+        response = self._event(
+            "reactivation",
+            expired_profile,
+            **{"subscription[date_next_payment]": "2030-05-17 12:00:00"},
+        )
+
+        assert response.status_code == 200
+        expired_profile.refresh_from_db()
+        expires = timezone.localtime(expired_profile.subscription_expires_at)
+        assert (expires.year, expires.month, expires.day, expires.hour) == (
+            2030, 5, 17, 12,
+        )
+        assert expired_profile.is_subscribed is True
+
+    def test_reactivation_without_date_extends_by_plan(self, expired_profile):
+        response = self._event("reactivation", expired_profile)
+
+        assert response.status_code == 200
+        expired_profile.refresh_from_db()
+        remaining = expired_profile.subscription_expires_at - timezone.now()
+        assert 29 <= remaining.days <= 30
+
+    def test_reactivation_bad_date_falls_back_to_plan(self, expired_profile):
+        response = self._event(
+            "reactivation",
+            expired_profile,
+            **{"subscription[date_next_payment]": "17.05.2030"},
+        )
+
+        assert response.status_code == 200
+        expired_profile.refresh_from_db()
+        remaining = expired_profile.subscription_expires_at - timezone.now()
+        assert 29 <= remaining.days <= 30
+
+    def test_reactivation_without_plan_changes_nothing(self, django_user):
+        profile = TelegramProfile.objects.create(user=django_user, telegram_id=31337)
+
+        response = self._event("reactivation", profile)
+
+        assert response.status_code == 200
+        profile.refresh_from_db()
+        assert profile.subscription_expires_at is None
+
+    def test_reactivation_unknown_profile(self):
+        assert self._event("reactivation", customer_extra="").status_code == 200
+
+    def test_first_payment_by_payment_status(
+        self, telegram_profile, premium_subscription
+    ):
+        payment = Payment.objects.create(
+            telegram_profile=telegram_profile,
+            subscription_plan=premium_subscription,
+            order_id="ORDER_PLAIN_001",
+            amount=300,
+            status="pending",
+        )
+        data = {"order_num": payment.order_id, "payment_status": "success"}
+
+        with patch("bot.views.async_to_sync"):
+            response = self._post_webhook(Client(), data, self._sign(data))
+
+        assert response.status_code == 200
+        payment.refresh_from_db()
+        assert payment.status == "success"
+        telegram_profile.refresh_from_db()
+        assert telegram_profile.current_subscription == premium_subscription
+
+    def test_failed_first_payment_does_not_activate(
+        self, telegram_profile, premium_subscription
+    ):
+        payment = Payment.objects.create(
+            telegram_profile=telegram_profile,
+            subscription_plan=premium_subscription,
+            order_id="ORDER_PLAIN_002",
+            amount=300,
+            status="pending",
+        )
+        data = {"order_num": payment.order_id, "payment_status": "failed"}
+
+        response = self._post_webhook(Client(), data, self._sign(data))
+
+        assert response.status_code == 200
+        telegram_profile.refresh_from_db()
+        assert telegram_profile.current_subscription.code == "free"
+
+    def test_internal_error_returns_500(self, subscribed_profile):
+        with patch(
+            "bot.views.TelegramProfile.deactivate_subscription",
+            side_effect=RuntimeError("db"),
+        ):
+            response = self._event("deactivation", subscribed_profile)
+
+        assert response.status_code == 500
+
+
+@pytest.mark.django_db
+class TestPaymentProcessEmail:
+    _set_session = TestPaymentProcess._set_session
+
+    def test_invalid_email_rejected(self, telegram_profile, premium_subscription):
+        token = generate_payment_token(telegram_profile.telegram_id, "u")
+        client = Client()
+        self._set_session(client, telegram_profile.telegram_id, "u")
+
+        response = client.post(
+            f"/payment/process/{token}/",
+            {"plan_code": premium_subscription.code, "email": "not-an-email"},
+        )
+
+        assert "Некорректный email" in response.content.decode("utf-8")
+        assert Payment.objects.count() == 0
+        telegram_profile.refresh_from_db()
+        assert telegram_profile.email is None
+
+
+def test_healthz_database_down(client):
+    with patch("bot.views.connection") as connection:
+        connection.cursor.side_effect = RuntimeError("database is locked")
+        response = client.get("/healthz")
+
+    assert response.status_code == 503
+    assert response.json()["status"] == "unhealthy"

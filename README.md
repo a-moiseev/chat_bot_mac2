@@ -109,9 +109,10 @@ start via `entrypoint.sh`.
 pytest
 ```
 
-190 tests cover models, the storage layer, bot handlers, payment views, webhook
-signature checks, payment tokens, rate limiting and health checks. Coverage is
-reported to Codecov on every push.
+280+ tests cover the full session flow end to end, plan limits, the storage layer,
+payment views and webhooks, payment tokens, rate limiting, health checks and
+management commands. Coverage is over 95% and is reported to Codecov on every
+push.
 
 ## Deployment
 

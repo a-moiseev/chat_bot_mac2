@@ -1,11 +1,19 @@
 from datetime import timedelta
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from asgiref.sync import sync_to_async
 from django.contrib.auth.models import User as DjangoUser
 from django.utils import timezone
 
-from bot.models import Payment, StateType, TelegramProfile, UserSession, UserState
+from bot.models import (
+    Payment,
+    StateType,
+    Subscription,
+    TelegramProfile,
+    UserSession,
+    UserState,
+)
 
 
 @pytest.mark.asyncio
@@ -369,3 +377,171 @@ async def make_state(profile, name, created_at):
     await sync_to_async(UserState.objects.filter(pk=state.pk).update)(
         created_at=created_at
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+class TestDjangoStorageAddUserSubscription:
+    async def test_new_user_without_free_plan_fails(self, storage):
+        # Без тарифа free (create_subscriptions) бот не может завести пользователя
+        with pytest.raises(Subscription.DoesNotExist):
+            await storage.add_user(user_id=1, username="u", full_name="U")
+
+    async def test_repeat_start_keeps_paid_plan(self, storage, subscribed_profile):
+        await storage.add_user(
+            user_id=subscribed_profile.telegram_id, username="new", full_name="New"
+        )
+        profile = await sync_to_async(
+            TelegramProfile.objects.select_related("current_subscription").get
+        )(telegram_id=subscribed_profile.telegram_id)
+        assert profile.current_subscription.code == "monthly"
+        assert profile.subscription_expires_at == subscribed_profile.subscription_expires_at
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+class TestDjangoStorageEmail:
+    async def test_update_email(self, storage, telegram_profile):
+        assert await storage.update_user_email(telegram_profile.telegram_id, "a@b.ru")
+        await sync_to_async(telegram_profile.refresh_from_db)()
+        assert telegram_profile.email == "a@b.ru"
+
+    async def test_update_email_unknown_user(self, storage):
+        assert await storage.update_user_email(404, "a@b.ru") is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+class TestDjangoStoragePaymentOrder:
+    async def test_unknown_plan(self, storage, telegram_profile):
+        with pytest.raises(ValueError, match="gold"):
+            await storage.create_payment_order(telegram_profile.telegram_id, "gold")
+        assert await sync_to_async(Payment.objects.count)() == 0
+
+    async def test_inactive_plan(self, storage, telegram_profile, premium_subscription):
+        premium_subscription.is_active = False
+        await sync_to_async(premium_subscription.save)()
+
+        with pytest.raises(ValueError):
+            await storage.create_payment_order(telegram_profile.telegram_id, "monthly")
+
+    async def test_unknown_user(self, storage, premium_subscription):
+        with pytest.raises(ValueError, match="Пользователь не найден"):
+            await storage.create_payment_order(404, "monthly")
+
+    async def test_email_taken_from_profile(
+        self, storage, telegram_profile, premium_subscription
+    ):
+        telegram_profile.email = "buyer@mail.ru"
+        await sync_to_async(telegram_profile.save)()
+
+        with patch(
+            "bot.services.prodamus_service.ProdamusService.create_payment_link",
+            new_callable=AsyncMock,
+            return_value="https://demo.payform.ru/pay",
+        ) as create_link:
+            order_id, url = await storage.create_payment_order(
+                telegram_profile.telegram_id, "monthly", username="buyer"
+            )
+
+        assert url == "https://demo.payform.ru/pay"
+        assert create_link.call_args.kwargs["email"] == "buyer@mail.ru"
+        payment = await sync_to_async(Payment.objects.get)(order_id=order_id)
+        assert payment.customer_email == "buyer@mail.ru"
+        assert payment.status == "pending"
+
+    async def test_link_error_propagates(
+        self, storage, telegram_profile, premium_subscription
+    ):
+        with patch(
+            "bot.services.prodamus_service.ProdamusService.create_payment_link",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("prodamus down"),
+        ):
+            with pytest.raises(RuntimeError):
+                await storage.create_payment_order(
+                    telegram_profile.telegram_id, "monthly"
+                )
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+class TestDjangoStorageSessions:
+    async def test_can_start_unknown_user(self, storage):
+        assert await storage.can_start_session(404) is False
+
+    async def test_can_start_fails_closed_on_db_error(self, storage, telegram_profile):
+        with patch.object(
+            TelegramProfile, "can_start_session", side_effect=RuntimeError("db")
+        ):
+            assert await storage.can_start_session(telegram_profile.telegram_id) is False
+
+    async def test_create_session_unknown_user(self, storage):
+        await storage.create_session(404, "r", "коучинговый", "день", 1)
+        assert await sync_to_async(UserSession.objects.count)() == 0
+
+    async def test_complete_latest_only(self, storage, telegram_profile):
+        now = timezone.now()
+        await make_session(telegram_profile, now - timedelta(hours=3))
+        await make_session(telegram_profile, now - timedelta(hours=1))
+
+        await storage.complete_latest_session(telegram_profile.telegram_id)
+
+        sessions = await sync_to_async(list)(
+            UserSession.objects.order_by("started_at").values_list(
+                "completed_at", flat=True
+            )
+        )
+        assert sessions[0] is None
+        assert sessions[1] is not None
+
+    async def test_complete_skips_finished_sessions(self, storage, telegram_profile):
+        now = timezone.now()
+        await make_session(telegram_profile, now - timedelta(hours=3))
+        await make_session(telegram_profile, now - timedelta(hours=1), completed=True)
+
+        await storage.complete_latest_session(telegram_profile.telegram_id)
+
+        assert await sync_to_async(
+            UserSession.objects.filter(completed_at__isnull=True).count
+        )() == 0
+
+    async def test_complete_without_sessions(self, storage, telegram_profile):
+        await storage.complete_latest_session(telegram_profile.telegram_id)
+        await storage.complete_latest_session(404)
+        assert await sync_to_async(UserSession.objects.count)() == 0
+
+    async def test_cards_limit_unknown_user(self, storage):
+        with pytest.raises(TelegramProfile.DoesNotExist):
+            await storage.get_user_cards_limit(404)
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+class TestDjangoStorageErrors:
+    async def test_is_staff_fails_closed(self, storage, staff_profile):
+        with patch.object(
+            TelegramProfile.objects, "select_related", side_effect=RuntimeError("db")
+        ):
+            assert await storage.is_staff(staff_profile.telegram_id) is False
+
+    async def test_get_user_error_propagates(self, storage):
+        with patch.object(
+            TelegramProfile.objects, "select_related", side_effect=RuntimeError("db")
+        ):
+            with pytest.raises(RuntimeError):
+                await storage.get_user(1)
+
+    async def test_statistics_error_propagates(self, storage):
+        with patch.object(
+            TelegramProfile.objects, "count", side_effect=RuntimeError("db")
+        ):
+            with pytest.raises(RuntimeError):
+                await storage.get_statistics()
+
+    async def test_add_state_error_propagates(self, storage, telegram_profile):
+        with patch.object(
+            UserState.objects, "create", side_effect=RuntimeError("db")
+        ):
+            with pytest.raises(RuntimeError):
+                await storage.add_user_state(telegram_profile.telegram_id, "s")

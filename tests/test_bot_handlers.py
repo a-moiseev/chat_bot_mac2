@@ -1,12 +1,16 @@
+import asyncio
+from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiogram.filters import CommandObject
 from aiogram.fsm.context import FSMContext
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.fsm.storage.redis import RedisStorage
 from aiogram.types import Chat, Message, User
 from django.utils import timezone
 
-from bot.services.bot_handlers import MacBot
+from bot.services.bot_handlers import MacBot, MacStates
 from bot.services.payment_token import validate_payment_token
 
 
@@ -428,3 +432,329 @@ class TestStaffCommands:
         await bot.stats_handler(mock_message, make_command(None))
         await bot.users_handler(mock_message, make_command(None))
         mock_message.answer.assert_not_called()
+
+
+def make_bot():
+    with patch("bot.services.bot_handlers.MacBot._load_config") as config, patch(
+        "bot.services.bot_handlers.Bot"
+    ), patch("bot.services.bot_handlers.Dispatcher"):
+        config.return_value = {"messages_work": [""] * 30}
+        bot = MacBot()
+    bot.db = MagicMock()
+    return bot
+
+
+def answer_text(message):
+    return message.answer.call_args.args[0]
+
+
+class TestStateDescription:
+    def test_known_state(self):
+        assert MacStates.get_state_description(MacStates.work_4) == (
+            "Описание приятного персонажа"
+        )
+
+    def test_no_state(self):
+        assert MacStates.get_state_description(None) == ""
+
+
+class TestCreateStorage:
+    def test_memory_by_default(self, monkeypatch):
+        monkeypatch.delenv("USE_REDIS", raising=False)
+        assert isinstance(make_bot()._create_storage(), MemoryStorage)
+
+    def test_redis_when_enabled(self, monkeypatch):
+        monkeypatch.setenv("USE_REDIS", "True")
+        storage = make_bot()._create_storage()
+        assert isinstance(storage, RedisStorage)
+
+    def test_falls_back_to_memory_on_redis_error(self, monkeypatch):
+        monkeypatch.setenv("USE_REDIS", "true")
+        with patch("bot.services.bot_handlers.Redis", side_effect=ValueError("bad")):
+            assert isinstance(make_bot()._create_storage(), MemoryStorage)
+
+
+@pytest.mark.asyncio
+class TestStaffCommandErrors:
+    async def test_stats_db_error(self, mock_message):
+        bot = make_bot()
+        bot.db.is_staff = AsyncMock(return_value=True)
+        bot.db.get_statistics = AsyncMock(side_effect=RuntimeError("db down"))
+
+        await bot.stats_handler(mock_message, make_command(None))
+
+        assert answer_text(mock_message) == "Произошла ошибка при получении статистики"
+
+    async def test_users_db_error(self, mock_message):
+        bot = make_bot()
+        bot.db.is_staff = AsyncMock(return_value=True)
+        bot.db.get_recent_users = AsyncMock(side_effect=RuntimeError("db down"))
+
+        await bot.users_handler(mock_message, make_command("3"))
+
+        bot.db.get_recent_users.assert_awaited_once_with(3)
+        assert "ошибка" in answer_text(mock_message)
+
+    async def test_users_rejects_bad_days(self, mock_message):
+        bot = make_bot()
+        bot.db.is_staff = AsyncMock(return_value=True)
+        bot.db.get_recent_users = AsyncMock()
+
+        await bot.users_handler(mock_message, make_command("abc"))
+
+        bot.db.get_recent_users.assert_not_awaited()
+        assert answer_text(mock_message).startswith("Использование: /users")
+
+
+@pytest.mark.asyncio
+class TestSendAll:
+    def make_bot(self, storage, is_staff=True):
+        bot = make_bot()
+        bot.db.is_staff = AsyncMock(return_value=is_staff)
+        bot.dp = MagicMock(storage=storage)
+        bot.bot = MagicMock()
+        bot.bot.send_message = AsyncMock()
+        return bot
+
+    def redis_storage(self, data):
+        redis = MagicMock()
+        redis.keys = AsyncMock(return_value=list(data))
+        redis.get = AsyncMock(side_effect=lambda key: data[key])
+        return RedisStorage(redis=redis)
+
+    async def test_requires_staff(self, mock_message):
+        bot = self.make_bot(self.redis_storage({}), is_staff=False)
+
+        await bot.send_all_handler(mock_message)
+
+        assert answer_text(mock_message) == "У вас нет прав для выполнения этой команды"
+        bot.bot.send_message.assert_not_awaited()
+
+    async def test_requires_redis(self, mock_message):
+        bot = self.make_bot(MemoryStorage())
+
+        await bot.send_all_handler(mock_message)
+
+        assert answer_text(mock_message) == "Redis storage is not available"
+
+    async def test_sends_to_users_with_data_and_counts_failures(self, mock_message):
+        data = {
+            "fsm:111:111:data": '{"request": "x"}',
+            "fsm:222:222:data": None,
+            "fsm:333:333:data": '{"request": "y"}',
+        }
+        bot = self.make_bot(self.redis_storage(data))
+        bot.bot.send_message.side_effect = [None, RuntimeError("blocked")]
+
+        await bot.send_all_handler(mock_message)
+
+        chat_ids = [c.kwargs["chat_id"] for c in bot.bot.send_message.call_args_list]
+        assert chat_ids == ["111", "333"]
+        assert answer_text(mock_message) == (
+            "Сообщения отправлены: 1\nОшибки отправки: 1"
+        )
+
+
+@pytest.mark.asyncio
+class TestSendReminder:
+    async def test_sends_after_a_day(self, mock_message):
+        bot = make_bot()
+        with patch(
+            "bot.services.bot_handlers.asyncio.sleep", new_callable=AsyncMock
+        ) as sleep:
+            await bot.send_reminder(mock_message)
+
+        sleep.assert_awaited_once_with(24 * 60 * 60)
+        assert "/start" in answer_text(mock_message)
+
+    async def test_send_error_is_swallowed(self, mock_message):
+        bot = make_bot()
+        bot.logger = MagicMock()
+        mock_message.answer.side_effect = RuntimeError("bot was blocked")
+        with patch("bot.services.bot_handlers.asyncio.sleep", new_callable=AsyncMock):
+            await bot.send_reminder(mock_message)
+
+        assert "bot was blocked" in bot.logger.error.call_args.args[0]
+
+
+@pytest.mark.asyncio
+class TestSubscribeErrors:
+    async def test_profile_not_found(self, mock_message):
+        bot = make_bot()
+        bot.db.get_user = AsyncMock(return_value=None)
+
+        await bot.subscribe_handler(mock_message)
+
+        assert answer_text(mock_message) == (
+            "Ошибка: профиль не найден. Используйте /start"
+        )
+
+    async def test_db_error(self, mock_message):
+        bot = make_bot()
+        bot.db.get_user = AsyncMock(side_effect=RuntimeError("db down"))
+
+        await bot.subscribe_handler(mock_message)
+
+        assert answer_text(mock_message) == "Произошла ошибка. Попробуйте позже."
+
+    async def test_paid_plan_without_expiry_offers_payment(self, mock_message):
+        bot = make_bot()
+        bot.db.get_user = AsyncMock(
+            return_value=MagicMock(
+                current_subscription=MagicMock(code="monthly"),
+                subscription_expires_at=None,
+            )
+        )
+
+        await bot.subscribe_handler(mock_message)
+
+        keyboard = mock_message.answer.call_args.kwargs["reply_markup"]
+        assert "/payment/select/" in keyboard.inline_keyboard[1][0].url
+
+    @pytest.mark.xfail(
+        strict=True,
+        reason="subscribe_handler проверяет только наличие subscription_expires_at, "
+        "а не что дата в будущем: истекшему премиуму не предлагают оплату",
+    )
+    async def test_expired_plan_offers_payment(self, mock_message):
+        bot = make_bot()
+        bot.db.get_user = AsyncMock(
+            return_value=MagicMock(
+                current_subscription=MagicMock(code="monthly"),
+                subscription_expires_at=timezone.now() - timedelta(days=1),
+            )
+        )
+
+        await bot.subscribe_handler(mock_message)
+
+        keyboard = mock_message.answer.call_args.kwargs["reply_markup"]
+        assert len(keyboard.inline_keyboard) == 2
+
+
+@pytest.mark.asyncio
+class TestWebappData:
+    def message(self, mock_message, payload):
+        mock_message.web_app_data = MagicMock(data=payload)
+        return mock_message
+
+    async def test_creates_payment_link(self, mock_message):
+        bot = make_bot()
+        bot.db.create_payment_order = AsyncMock(
+            return_value=("123-monthly-1", "https://demo.payform.ru/pay")
+        )
+
+        await bot.webapp_data_handler(
+            self.message(mock_message, '{"plan": "monthly"}')
+        )
+
+        bot.db.create_payment_order.assert_awaited_once_with(
+            user_id=123456789, plan_code="monthly", username="test_user"
+        )
+        text = answer_text(mock_message)
+        assert "Месячная премиум (300₽)" in text
+        assert "123-monthly-1" in text
+        keyboard = mock_message.answer.call_args.kwargs["reply_markup"]
+        assert keyboard.inline_keyboard[0][0].url == "https://demo.payform.ru/pay"
+
+    async def test_without_plan(self, mock_message):
+        bot = make_bot()
+        bot.db.create_payment_order = AsyncMock()
+
+        await bot.webapp_data_handler(self.message(mock_message, "{}"))
+
+        bot.db.create_payment_order.assert_not_awaited()
+        assert "тариф не выбран" in answer_text(mock_message)
+
+    async def test_unknown_plan_reports_reason(self, mock_message):
+        bot = make_bot()
+        bot.db.create_payment_order = AsyncMock(
+            side_effect=ValueError("Тариф 'gold' не найден")
+        )
+
+        await bot.webapp_data_handler(self.message(mock_message, '{"plan": "gold"}'))
+
+        assert "Тариф 'gold' не найден" in answer_text(mock_message)
+
+    async def test_unexpected_error(self, mock_message):
+        bot = make_bot()
+        bot.db.create_payment_order = AsyncMock(side_effect=RuntimeError("prodamus"))
+
+        await bot.webapp_data_handler(
+            self.message(mock_message, '{"plan": "monthly"}')
+        )
+
+        assert "Произошла ошибка при создании заказа" in answer_text(mock_message)
+        assert "prodamus" not in answer_text(mock_message)
+
+    async def test_broken_json(self, mock_message):
+        # JSONDecodeError - подкласс ValueError, пользователь видит текст ошибки
+        bot = make_bot()
+
+        await bot.webapp_data_handler(self.message(mock_message, "not json"))
+
+        assert answer_text(mock_message).startswith("❌ Ошибка:")
+
+
+@pytest.mark.asyncio
+class TestDocumentLinks:
+    @pytest.mark.parametrize(
+        "handler, url",
+        [
+            ("oferta_handler", "https://bot.test/static/oferta.html"),
+            ("privacy_handler", "https://bot.test/static/privacy.html"),
+        ],
+    )
+    async def test_link_uses_base_url(self, settings, mock_message, handler, url):
+        settings.BASE_URL = "https://bot.test"
+
+        await getattr(make_bot(), handler)(mock_message)
+
+        keyboard = mock_message.answer.call_args.kwargs["reply_markup"]
+        assert keyboard.inline_keyboard[0][0].url == url
+
+    async def test_link_falls_back_to_production(self, settings, mock_message):
+        settings.BASE_URL = ""
+
+        await make_bot().oferta_handler(mock_message)
+
+        keyboard = mock_message.answer.call_args.kwargs["reply_markup"]
+        assert keyboard.inline_keyboard[0][0].url.startswith("https://mac.eremenko.live/")
+
+
+@pytest.mark.asyncio
+class TestStart:
+    async def test_heartbeat_stops_with_polling(self):
+        bot = make_bot()
+        bot.db.init_db = AsyncMock()
+        heartbeat_state = {"started": False, "cancelled": False}
+
+        async def fake_heartbeat(_bot):
+            heartbeat_state["started"] = True
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                heartbeat_state["cancelled"] = True
+                raise
+
+        async def polling(_bot):
+            await asyncio.sleep(0)
+            raise RuntimeError("polling crashed")
+
+        bot.dp.start_polling = polling
+        with patch("bot.services.bot_handlers.heartbeat.run", fake_heartbeat):
+            with pytest.raises(RuntimeError):
+                await bot.start()
+            await asyncio.sleep(0)
+
+        bot.db.init_db.assert_awaited_once()
+        assert heartbeat_state == {"started": True, "cancelled": True}
+
+
+def test_load_config_reads_yaml(tmp_path):
+    path = tmp_path / "messages.yaml"
+    path.write_text("message_1: Привет\nmessages_work:\n  - один\n", encoding="utf-8")
+
+    assert MacBot._load_config(str(path)) == {
+        "message_1": "Привет",
+        "messages_work": ["один"],
+    }
