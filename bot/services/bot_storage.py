@@ -235,7 +235,6 @@ class DjangoStorage:
                 .values_list("state_type__state_name", flat=True)
                 .first()
             )
-            plan = profile.current_subscription
             users.append(
                 {
                     "telegram_id": profile.telegram_id,
@@ -243,7 +242,7 @@ class DjangoStorage:
                     "first_name": profile.first_name,
                     "last_seen": profile.last_seen,
                     "is_new": profile.created_at >= since,
-                    "is_paid": profile.is_subscribed and plan.code != "free",
+                    "is_paid": profile.is_paid,
                     "started": sessions.count(),
                     "completed": sessions.filter(completed_at__isnull=False).count(),
                     "last_state": last_state.split(":")[-1] if last_state else None,

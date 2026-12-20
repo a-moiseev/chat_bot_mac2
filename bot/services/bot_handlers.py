@@ -248,16 +248,9 @@ class MacBot:
             )
 
             # Сообщение зависит от типа подписки
-            current_sub = (
-                await sync_to_async(lambda: profile.current_subscription)()
-                if profile
-                else None
-            )
-            sub_code = (
-                await sync_to_async(lambda: current_sub.code)() if current_sub else None
-            )
+            is_paid = await sync_to_async(lambda: profile.is_paid)() if profile else False
 
-            if profile and current_sub and sub_code == "free":
+            if not is_paid:
                 msg = (
                     f"⏳ Вы использовали дневной лимит ({session_limit} сессия).\n\n"
                     f"✨ Хотите больше сессий в день?\n"
@@ -533,6 +526,7 @@ class MacBot:
         await self.log_state_change(
             message.from_user.id, message.from_user.username, MacStates.work_finish
         )
+        await state.set_state(MacStates.work_finish)
 
     async def process_finish(self, message: Message, state: FSMContext) -> None: ...
 
@@ -739,18 +733,7 @@ class MacBot:
                 await message.answer("Ошибка: профиль не найден. Используйте /start")
                 return
 
-            current_sub = await sync_to_async(lambda: profile.current_subscription)()
-            sub_code = await sync_to_async(
-                lambda: current_sub.code if current_sub else None
-            )()
-            is_premium = current_sub and sub_code != "free"
-
-            if is_premium:
-                expires_at = await sync_to_async(
-                    lambda: profile.subscription_expires_at
-                )()
-                if not expires_at:
-                    is_premium = False
+            is_premium = await sync_to_async(lambda: profile.is_paid)()
 
             # Генерируем токен для защищенных ссылок
             token = generate_payment_token(user_id, username)

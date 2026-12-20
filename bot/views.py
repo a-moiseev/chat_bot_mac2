@@ -378,11 +378,7 @@ def subscription_info(request, token):
     except TelegramProfile.DoesNotExist:
         return _render_invalid_link_error(request)
 
-    has_paid_sub = (
-        profile.current_subscription is not None
-        and profile.current_subscription.code != "free"
-        and profile.is_subscribed
-    )
+    has_paid_sub = profile.is_paid
     context = {
         "token": token,
         "username": username,
@@ -419,11 +415,7 @@ def payment_select(request, token):
         return _render_invalid_link_error(request)
 
     # Если у пользователя уже есть активная платная подписка — редиректим на страницу инфо
-    has_paid_sub = (
-        profile.current_subscription is not None
-        and profile.current_subscription.code != "free"
-        and profile.is_subscribed
-    )
+    has_paid_sub = profile.is_paid
     if has_paid_sub:
         return redirect(reverse("subscription_info", kwargs={"token": token}))
 

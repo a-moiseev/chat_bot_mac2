@@ -10,6 +10,7 @@ from aiogram.fsm.storage.redis import RedisStorage
 from aiogram.types import Chat, Message, User
 from django.utils import timezone
 
+from bot.models import Subscription, TelegramProfile
 from bot.services.bot_handlers import MacBot, MacStates
 from bot.services.payment_token import validate_payment_token
 
@@ -600,8 +601,8 @@ class TestSubscribeErrors:
     async def test_paid_plan_without_expiry_offers_payment(self, mock_message):
         bot = make_bot()
         bot.db.get_user = AsyncMock(
-            return_value=MagicMock(
-                current_subscription=MagicMock(code="monthly"),
+            return_value=TelegramProfile(
+                current_subscription=Subscription(code="monthly"),
                 subscription_expires_at=None,
             )
         )
@@ -611,16 +612,11 @@ class TestSubscribeErrors:
         keyboard = mock_message.answer.call_args.kwargs["reply_markup"]
         assert "/payment/select/" in keyboard.inline_keyboard[1][0].url
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="subscribe_handler проверяет только наличие subscription_expires_at, "
-        "а не что дата в будущем: истекшему премиуму не предлагают оплату",
-    )
     async def test_expired_plan_offers_payment(self, mock_message):
         bot = make_bot()
         bot.db.get_user = AsyncMock(
-            return_value=MagicMock(
-                current_subscription=MagicMock(code="monthly"),
+            return_value=TelegramProfile(
+                current_subscription=Subscription(code="monthly"),
                 subscription_expires_at=timezone.now() - timedelta(days=1),
             )
         )

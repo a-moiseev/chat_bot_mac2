@@ -275,11 +275,6 @@ class TestSessionFlow:
     async def test_text_without_session_is_ignored(self, harness):
         assert await harness.send("Привет") == []
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="process_result_5 не переводит FSM в work_finish: любое следующее "
-        "сообщение повторяет финал и снова пишет work_finish",
-    )
     async def test_message_after_finish_does_not_replay_finale(self, harness):
         await harness.send_all(SESSION)
         await harness.send("Да")
@@ -334,11 +329,6 @@ class TestSessionLimits:
 
         assert texts(await harness.send("/start", user_id)) == ["start"]
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="лимиты берутся из current_subscription без проверки срока: истекшая "
-        "или отмененная премиум-подписка продолжает давать 3 сессии и всю колоду",
-    )
     async def test_expired_premium_falls_back_to_free_limit(
         self, harness, expired_profile
     ):
@@ -347,7 +337,8 @@ class TestSessionLimits:
 
         sent_texts = texts(await harness.send("/start", user_id))
 
-        assert "дневной лимит" in sent_texts[0]
+        assert "дневной лимит (1 сессия)" in sent_texts[0]
+        assert "/subscribe" in sent_texts[0]
 
     async def test_staff_bypasses_limit(self, harness):
         # add_user привязывает профиль к Django-пользователю tg_<id>,

@@ -101,19 +101,30 @@ class TelegramProfile(models.Model):
         today_start = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0)
         return self.sessions.filter(started_at__gte=today_start).count()
 
+    @property
+    def is_paid(self):
+        """Действует ли платная подписка"""
+        return self.is_subscribed and self.current_subscription.code != "free"
+
+    def get_effective_plan(self):
+        """Тариф, по которому считаются лимиты: истекшая платная подписка - это free"""
+        if self.is_subscribed:
+            return self.current_subscription
+        return Subscription.objects.filter(code="free").first()
+
     def get_daily_session_limit(self):
         """Получить лимит сессий в день на основе подписки"""
-        if self.current_subscription:
-            return self.current_subscription.daily_sessions_limit
-        return 1  # Fallback для пользователей без подписки
+        plan = self.get_effective_plan()
+        return plan.daily_sessions_limit if plan else 1
 
     def can_start_session(self):
         """Проверить, может ли пользователь начать новую сессию сегодня"""
         return self.get_daily_sessions_count() < self.get_daily_session_limit()
 
     def get_available_card_count(self):
-        """Получить количество доступных карт для одной колоды"""
-        return self.current_subscription.cards_limit
+        """Получить количество доступных карт для одной колоды (None - без ограничений)"""
+        plan = self.get_effective_plan()
+        return plan.cards_limit if plan else 10
 
     def activate_subscription(self, subscription_plan):
         """Активировать подписку на указанный план"""

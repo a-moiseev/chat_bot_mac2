@@ -75,6 +75,27 @@ class TestTelegramProfile:
         )
         assert profile.is_subscribed is False
 
+    def test_active_premium_limits(self, subscribed_profile):
+        assert subscribed_profile.is_paid is True
+        assert subscribed_profile.get_daily_session_limit() == 3
+        assert subscribed_profile.get_available_card_count() is None
+
+    def test_expired_premium_falls_back_to_free_limits(
+        self, expired_profile, free_subscription
+    ):
+        assert expired_profile.is_paid is False
+        assert expired_profile.get_daily_session_limit() == 1
+        assert expired_profile.get_available_card_count() == 10
+
+    def test_free_plan_is_not_paid(self, telegram_profile):
+        assert telegram_profile.is_paid is False
+
+    def test_limits_without_any_plan(self, django_user):
+        profile = TelegramProfile.objects.create(user=django_user, telegram_id=1)
+        assert profile.is_paid is False
+        assert profile.get_daily_session_limit() == 1
+        assert profile.get_available_card_count() == 10
+
     def test_str_method(self, telegram_profile):
         """Проверка __str__"""
         expected = f"{telegram_profile.telegram_id} - {telegram_profile.user.username}"
