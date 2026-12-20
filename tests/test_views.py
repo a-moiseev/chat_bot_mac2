@@ -1046,8 +1046,29 @@ class TestWebhookSubscriptionEvents:
         response = self._post_webhook(Client(), data, self._sign(data))
 
         assert response.status_code == 200
+        payment.refresh_from_db()
+        assert payment.status == "failed"
+        assert payment.webhook_data["payment_status"] == "failed"
         telegram_profile.refresh_from_db()
         assert telegram_profile.current_subscription.code == "free"
+
+    def test_cancel_does_not_overwrite_successful_payment(
+        self, telegram_profile, premium_subscription
+    ):
+        payment = Payment.objects.create(
+            telegram_profile=telegram_profile,
+            subscription_plan=premium_subscription,
+            order_id="ORDER_PLAIN_003",
+            amount=300,
+            status="success",
+        )
+        data = {"order_num": payment.order_id, "payment_status": "cancelled"}
+
+        response = self._post_webhook(Client(), data, self._sign(data))
+
+        assert response.status_code == 200
+        payment.refresh_from_db()
+        assert payment.status == "success"
 
     def test_internal_error_returns_500(self, subscribed_profile):
         with patch(

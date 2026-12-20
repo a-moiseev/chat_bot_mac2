@@ -55,6 +55,22 @@ class TestDjangoStorageAddUser:
         profile = await sync_to_async(TelegramProfile.objects.get)(telegram_id=444555666)
         assert profile.username == ""
 
+    async def test_existing_profile_keeps_linked_user(self, storage, staff_profile):
+        """Профиль, привязанный к staff-аккаунту, не перепривязывается к tg_<id>"""
+        await storage.add_user(
+            user_id=staff_profile.telegram_id, username="renamed", full_name="Staff"
+        )
+
+        profile = await sync_to_async(
+            TelegramProfile.objects.select_related("user").get
+        )(telegram_id=staff_profile.telegram_id)
+        assert profile.user.username == "staff_user"
+        assert profile.username == "renamed"
+        assert await storage.is_staff(staff_profile.telegram_id) is True
+        assert not await sync_to_async(
+            DjangoUser.objects.filter(username=f"tg_{staff_profile.telegram_id}").exists
+        )()
+
     async def test_update_existing_user(self, storage, telegram_profile):
         """Обновление существующего пользователя"""
         original_id = telegram_profile.telegram_id
@@ -274,11 +290,11 @@ class TestDjangoStorageGetStatistics:
     async def test_statistics_abandoned_payments(
         self, storage, telegram_profile, subscribed_profile, premium_subscription
     ):
-        """Брошенная оплата - pending без успешной оплаты того же человека"""
+        """Брошенная оплата - неоплаченный заказ без успешной оплаты того же человека"""
         for order_id, profile, status in [
             ("a1", telegram_profile, "pending"),
-            ("a2", telegram_profile, "pending"),
-            ("b1", subscribed_profile, "pending"),
+            ("a2", telegram_profile, "failed"),
+            ("b1", subscribed_profile, "cancelled"),
             ("b2", subscribed_profile, "success"),
         ]:
             await sync_to_async(Payment.objects.create)(

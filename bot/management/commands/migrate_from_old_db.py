@@ -128,12 +128,10 @@ class Command(BaseCommand):
             # Проверяем, существует ли уже такой тип состояния
             state_type, created = StateType.objects.get_or_create(
                 state_name=row['state_name'],
-                defaults={
-                    'description': row['description'],
-                    'created_at': self._parse_datetime(row['created_at'])
-                }
+                defaults={'description': row['description']}
             )
             if created:
+                self._restore_created_at(state_type, row['created_at'])
                 count += 1
                 self.stdout.write(f'  + Создан тип состояния: {state_type.state_name}')
             else:
@@ -170,7 +168,6 @@ class Command(BaseCommand):
             )
 
             # Создаем TelegramProfile
-            created_at = self._parse_datetime(row['created_at'])
             last_request = self._parse_datetime(row['last_start'])
 
             telegram_profile = TelegramProfile.objects.create(
@@ -179,9 +176,9 @@ class Command(BaseCommand):
                 username=username,
                 first_name=first_name,
                 last_name=last_name,
-                created_at=created_at,
                 last_request_time=last_request
             )
+            self._restore_created_at(telegram_profile, row['created_at'])
 
             count += 1
             self.stdout.write(f'  + Создан пользователь: {telegram_id} (@{username})')
@@ -209,14 +206,11 @@ class Command(BaseCommand):
                 # Находим тип состояния
                 state_type = StateType.objects.get(state_name=state_name)
 
-                # Создаем состояние пользователя
-                created_at = self._parse_datetime(row['created_at'])
-
-                UserState.objects.create(
+                user_state = UserState.objects.create(
                     telegram_profile=telegram_profile,
                     state_type=state_type,
-                    created_at=created_at
                 )
+                self._restore_created_at(user_state, row['created_at'])
 
                 count += 1
 
@@ -230,6 +224,11 @@ class Command(BaseCommand):
                 )
 
         return count
+
+    def _restore_created_at(self, obj, dt_string):
+        # created_at - auto_now_add: create() игнорирует переданное значение,
+        # поэтому дату из старой базы проставляем отдельным update
+        type(obj).objects.filter(pk=obj.pk).update(created_at=self._parse_datetime(dt_string))
 
     def _parse_datetime(self, dt_string):
         """Парсинг datetime из строки SQLite"""

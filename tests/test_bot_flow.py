@@ -340,15 +340,12 @@ class TestSessionLimits:
         assert "дневной лимит (1 сессия)" in sent_texts[0]
         assert "/subscribe" in sent_texts[0]
 
-    async def test_staff_bypasses_limit(self, harness):
-        # add_user привязывает профиль к Django-пользователю tg_<id>,
-        # поэтому staff ставится именно ему
-        user_id = 555666777
-        await harness.send("/start", user_id)
-        await sync_to_async(DjangoUser.objects.filter(username=f"tg_{user_id}").update)(
-            is_staff=True
-        )
+    async def test_staff_bypasses_limit(self, harness, staff_profile):
+        user_id = staff_profile.telegram_id
         await add_sessions_today(user_id, 5)
+
+        assert texts(await harness.send("/start", user_id)) == ["start"]
+        assert await harness.state(user_id) == MacStates.get_request.state
 
         assert texts(await harness.send("/start", user_id)) == ["start"]
         assert await harness.state(user_id) == MacStates.get_request.state

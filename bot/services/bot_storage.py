@@ -31,23 +31,25 @@ class DjangoStorage:
     def add_user(self, user_id: int, username: Optional[str], full_name: str) -> None:
         """Добавление или обновление пользователя Telegram"""
         try:
-            # Создаем или получаем Django User
-            django_user, created = DjangoUser.objects.get_or_create(
-                username=f"tg_{user_id}",
-                defaults={
-                    "first_name": full_name[:30] if full_name else "",
-                },
-            )
-
-            # Создаем или обновляем Telegram профиль
-            profile, created = TelegramProfile.objects.update_or_create(
-                telegram_id=user_id,
-                defaults={
-                    "user": django_user,
-                    "username": username or "",
-                    "first_name": full_name or "",
-                },
-            )
+            profile = TelegramProfile.objects.filter(telegram_id=user_id).first()
+            created = profile is None
+            if created:
+                django_user, _ = DjangoUser.objects.get_or_create(
+                    username=f"tg_{user_id}",
+                    defaults={"first_name": full_name[:30] if full_name else ""},
+                )
+                profile = TelegramProfile.objects.create(
+                    telegram_id=user_id,
+                    user=django_user,
+                    username=username or "",
+                    first_name=full_name or "",
+                )
+            else:
+                # Привязку к Django-пользователю не трогаем: профиль могли
+                # связать с другим аккаунтом, например со staff
+                profile.username = username or ""
+                profile.first_name = full_name or ""
+                profile.save(update_fields=["username", "first_name", "updated_at"])
 
             # Если нет подписки, назначаем free
             if not profile.current_subscription:
@@ -208,7 +210,9 @@ class DjangoStorage:
             status="success", created_at__gte=since
         ).values("telegram_profile")
         return (
-            Payment.objects.filter(status="pending", created_at__gte=since)
+            Payment.objects.filter(
+                status__in=["pending", "failed", "cancelled"], created_at__gte=since
+            )
             .exclude(telegram_profile__in=paid)
             .values("telegram_profile")
             .distinct()

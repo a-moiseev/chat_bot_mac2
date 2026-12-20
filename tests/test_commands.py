@@ -172,16 +172,17 @@ class TestMigrateFromOldDb:
         assert StateType.objects.count() == 2
         assert "Мигрировано пользователей: 0" in out
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="created_at передается в create(), но поле auto_now_add: даты "
-        "регистрации и переходов из старой базы заменяются временем миграции",
-    )
     def test_keeps_original_dates(self, old_db):
         run("migrate_from_old_db", "--source", old_db)
 
         anna = TelegramProfile.objects.get(telegram_id=1001)
-        assert anna.created_at.year == 2024
+        assert timezone.localtime(anna.created_at).date().isoformat() == "2024-01-10"
+        work_1 = StateType.objects.get(state_name="MacStates:work_1")
+        assert timezone.localtime(work_1.created_at).date().isoformat() == "2024-01-01"
+        assert [
+            timezone.localtime(s.created_at).strftime("%Y-%m-%d %H:%M")
+            for s in UserState.objects.filter(telegram_profile=anna).order_by("id")
+        ] == ["2024-01-10 10:05", "2024-01-10 10:35"]
 
     def test_missing_tables(self, tmp_path):
         with pytest.raises(CommandError, match="no such table"):

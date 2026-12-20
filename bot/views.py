@@ -231,6 +231,17 @@ def prodamus_webhook(request):
             payment.save()
             return JsonResponse({"status": "ok", "order_id": order_num})
 
+        # Первый платеж не прошел или отменен
+        if event_code in ("failed", "cancelled"):
+            updated = Payment.objects.filter(order_id=order_num, status="pending").update(
+                status=event_code, webhook_data=data, updated_at=timezone.now()
+            )
+            logger.info(
+                f"[WEBHOOK] Payment {order_num} {event_code} "
+                f"({'updated' if updated else 'not found or not pending'})"
+            )
+            return JsonResponse({"status": "ok", "order_id": order_num})
+
         # Рекуррентное продление
         if event_code == "auto_payment":
             profile = _find_profile(customer_extra, prodamus_sub_id)
