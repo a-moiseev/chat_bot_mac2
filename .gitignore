@@ -214,3 +214,7 @@ config/messages.yaml
 # Legal documents (private data)
 static/oferta.html
 static/privacy.html
+
+# Local runtime data (private)
+staticfiles/
+logs/
