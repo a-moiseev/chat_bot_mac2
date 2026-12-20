@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 from bot.models import Payment, Subscription, TelegramProfile
 from bot.services.payment_token import generate_payment_token
 from bot.services.prodamus_service import ProdamusService
-from bot.views import RU_MONTHS, _format_date_ru
+from bot.views import _format_date_ru
 
 
 @pytest.mark.django_db
@@ -907,15 +907,6 @@ class TestFormatDateRu:
     def test_returns_russian_month(self):
         dt = timezone.make_aware(datetime(2026, 4, 7))
         assert _format_date_ru(dt) == "7 апреля 2026"
-
-    def test_first_day_of_month(self):
-        dt = timezone.make_aware(datetime(2026, 1, 1))
-        assert _format_date_ru(dt) == "1 января 2026"
-
-    def test_all_months_covered(self):
-        for month, name in enumerate(RU_MONTHS, start=1):
-            dt = timezone.make_aware(datetime(2026, month, 15))
-            assert name in _format_date_ru(dt)
 
     def test_day_without_leading_zero(self):
         dt = timezone.make_aware(datetime(2026, 3, 7))

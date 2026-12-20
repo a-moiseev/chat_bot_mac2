@@ -37,142 +37,43 @@ def mock_state():
     return state
 
 
+FULL_ANSWERS = {
+    "request": "Мой запрос",
+    "feelengs": "Чувства",
+    "views": "Что вижу",
+    "nice_character": "Приятный персонаж",
+    "unlike_character": "Неприятный персонаж",
+    "characters_feelings": "Чувства персонажей",
+    "whats_happening": "Что происходит",
+    "like_this": "Нравится это",
+}
+
+
 @pytest.mark.asyncio
-class TestProcessResult2Handler:
-    """Тесты для обработчика process_result_2"""
+@pytest.mark.parametrize(
+    "data, expected_answers",
+    [
+        pytest.param(FULL_ANSWERS, 8, id="all_filled"),
+        pytest.param(
+            {**FULL_ANSWERS, "feelengs": None, "nice_character": None,
+             "characters_feelings": None, "like_this": ""},
+            4,
+            id="some_empty",
+        ),
+        pytest.param(dict.fromkeys(FULL_ANSWERS), 0, id="all_none"),
+        pytest.param({"request": "Мой запрос", "views": "Что вижу"}, 2, id="missing_keys"),
+    ],
+)
+async def test_summary_skips_empty_answers(mock_message, mock_state, data, expected_answers):
+    """Сводка повторяет только заполненные ответы; пустые и отсутствующие пропускаются"""
+    mock_state.get_data.return_value = data
+    bot = make_bot()
+    bot.log_state_change = AsyncMock()
 
-    async def test_process_result_2_with_valid_data(self, mock_message, mock_state):
-        """Тест: все поля заполнены корректно"""
-        # Arrange
-        mock_state.get_data.return_value = {
-            "request": "Мой запрос",
-            "feelengs": "Чувства",
-            "views": "Что вижу",
-            "nice_character": "Приятный персонаж",
-            "unlike_character": "Неприятный персонаж",
-            "characters_feelings": "Чувства персонажей",
-            "whats_happening": "Что происходит",
-            "like_this": "Нравится это",
-        }
+    await bot.process_result_2(mock_message, mock_state)
 
-        with patch(
-            "bot.services.bot_handlers.MacBot._load_config"
-        ) as mock_config, patch(
-            "bot.services.bot_handlers.MacBot.log_state_change", new_callable=AsyncMock
-        ), patch(
-            "bot.services.bot_handlers.Bot"
-        ), patch(
-            "bot.services.bot_handlers.Dispatcher"
-        ):
-            mock_config.return_value = {
-                "messages_work": [""] * 30  # Заполняем пустыми строками
-            }
-            bot = MacBot()
-
-            # Act
-            await bot.process_result_2(mock_message, mock_state)
-
-            # Assert
-            assert mock_state.get_data.called
-            # Должно быть отправлено 8 сообщений + 2 системных
-            assert mock_message.answer.call_count == 10
-
-    async def test_process_result_2_with_none_values(self, mock_message, mock_state):
-        """Тест: некоторые поля имеют значение None - не должно быть ошибки"""
-        # Arrange
-        mock_state.get_data.return_value = {
-            "request": "Мой запрос",
-            "feelengs": None,  # None значение
-            "views": "Что вижу",
-            "nice_character": None,  # None значение
-            "unlike_character": "Неприятный персонаж",
-            "characters_feelings": None,  # None значение
-            "whats_happening": "Что происходит",
-            "like_this": "",  # Пустая строка
-        }
-
-        with patch(
-            "bot.services.bot_handlers.MacBot._load_config"
-        ) as mock_config, patch(
-            "bot.services.bot_handlers.MacBot.log_state_change", new_callable=AsyncMock
-        ), patch(
-            "bot.services.bot_handlers.Bot"
-        ), patch(
-            "bot.services.bot_handlers.Dispatcher"
-        ):
-            mock_config.return_value = {"messages_work": [""] * 30}
-            bot = MacBot()
-
-            # Act - не должно быть ValidationError
-            await bot.process_result_2(mock_message, mock_state)
-
-            # Assert
-            assert mock_state.get_data.called
-            # Должно быть отправлено только 4 непустых значения + 2 системных
-            assert mock_message.answer.call_count == 6
-
-    async def test_process_result_2_with_all_none(self, mock_message, mock_state):
-        """Тест: все поля None - должны отправиться только системные сообщения"""
-        # Arrange
-        mock_state.get_data.return_value = {
-            "request": None,
-            "feelengs": None,
-            "views": None,
-            "nice_character": None,
-            "unlike_character": None,
-            "characters_feelings": None,
-            "whats_happening": None,
-            "like_this": None,
-        }
-
-        with patch(
-            "bot.services.bot_handlers.MacBot._load_config"
-        ) as mock_config, patch(
-            "bot.services.bot_handlers.MacBot.log_state_change", new_callable=AsyncMock
-        ), patch(
-            "bot.services.bot_handlers.Bot"
-        ), patch(
-            "bot.services.bot_handlers.Dispatcher"
-        ):
-            mock_config.return_value = {"messages_work": [""] * 30}
-            bot = MacBot()
-
-            # Act
-            await bot.process_result_2(mock_message, mock_state)
-
-            # Assert
-            assert mock_state.get_data.called
-            # Должно быть отправлено только 2 системных сообщения
-            assert mock_message.answer.call_count == 2
-
-    async def test_process_result_2_with_missing_keys(self, mock_message, mock_state):
-        """Тест: некоторые ключи отсутствуют в data - не должно быть ошибки"""
-        # Arrange
-        mock_state.get_data.return_value = {
-            "request": "Мой запрос",
-            "views": "Что вижу",
-            # Остальные ключи отсутствуют
-        }
-
-        with patch(
-            "bot.services.bot_handlers.MacBot._load_config"
-        ) as mock_config, patch(
-            "bot.services.bot_handlers.MacBot.log_state_change", new_callable=AsyncMock
-        ), patch(
-            "bot.services.bot_handlers.Bot"
-        ), patch(
-            "bot.services.bot_handlers.Dispatcher"
-        ):
-            mock_config.return_value = {"messages_work": [""] * 30}
-            bot = MacBot()
-
-            # Act
-            await bot.process_result_2(mock_message, mock_state)
-
-            # Assert
-            assert mock_state.get_data.called
-            # Должно быть отправлено 2 непустых значения + 2 системных
-            assert mock_message.answer.call_count == 4
+    # плюс два системных сообщения до и после сводки
+    assert mock_message.answer.call_count == expected_answers + 2
 
 
 @pytest.mark.asyncio

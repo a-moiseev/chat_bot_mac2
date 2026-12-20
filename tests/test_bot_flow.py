@@ -10,7 +10,6 @@ from aiogram.client.session.base import BaseSession
 from aiogram.methods import SendMessage, SendPhoto
 from aiogram.types import Chat, Message, Update, User
 from asgiref.sync import sync_to_async
-from django.contrib.auth.models import User as DjangoUser
 from django.utils import timezone
 
 from bot.models import TelegramProfile, UserSession, UserState

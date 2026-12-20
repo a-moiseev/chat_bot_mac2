@@ -6,7 +6,7 @@ from django.urls import reverse
 from django.utils import timezone
 from freezegun import freeze_time
 
-from bot.models import Subscription, TelegramProfile
+from bot.models import Subscription
 
 
 @pytest.mark.django_db

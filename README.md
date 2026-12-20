@@ -109,9 +109,9 @@ start via `entrypoint.sh`.
 pytest
 ```
 
-280+ tests cover the full session flow end to end, plan limits, the storage layer,
+250+ tests cover the full session flow end to end, plan limits, the storage layer,
 payment views and webhooks, payment tokens, rate limiting, health checks and
-management commands. Coverage is over 95% and is reported to Codecov on every
+management commands. Coverage is over 90% and is reported to Codecov on every
 push.
 
 ## Deployment

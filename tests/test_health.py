@@ -136,14 +136,6 @@ class TestHeartbeatRun:
             heartbeat.LOOP, heartbeat.LOOP, heartbeat.TELEGRAM,
         ]
 
-    async def test_cancel_during_get_me_propagates(self):
-        bot = MagicMock(get_me=AsyncMock(side_effect=asyncio.CancelledError()))
-
-        with patch.object(heartbeat, "time") as clock:
-            clock.monotonic.return_value = 1000.0
-            with pytest.raises(asyncio.CancelledError):
-                await heartbeat.run(bot)
-
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)

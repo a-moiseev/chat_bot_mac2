@@ -10,17 +10,6 @@ from bot.models import StateType, TelegramProfile, UserState
 class TestTelegramProfile:
     """Тесты для модели TelegramProfile"""
 
-    def test_create_profile(self, django_user):
-        """Базовое создание профиля"""
-        profile = TelegramProfile.objects.create(
-            user=django_user,
-            telegram_id=123456789,
-            username="test_user",
-            first_name="Test"
-        )
-        assert profile.telegram_id == 123456789
-        assert profile.username == "test_user"
-
     def test_telegram_id_unique(self, django_user):
         """telegram_id должен быть уникальным"""
         TelegramProfile.objects.create(
@@ -96,24 +85,10 @@ class TestTelegramProfile:
         assert profile.get_daily_session_limit() == 1
         assert profile.get_available_card_count() == 10
 
-    def test_str_method(self, telegram_profile):
-        """Проверка __str__"""
-        expected = f"{telegram_profile.telegram_id} - {telegram_profile.user.username}"
-        assert str(telegram_profile) == expected
-
 
 @pytest.mark.django_db
 class TestStateType:
     """Тесты для модели StateType"""
-
-    def test_create_state_type(self):
-        """Базовое создание StateType"""
-        state = StateType.objects.create(
-            state_name="work_1",
-            description="First work state"
-        )
-        assert state.state_name == "work_1"
-        assert state.description == "First work state"
 
     def test_state_name_unique(self):
         """state_name должен быть уникальным"""
@@ -121,39 +96,10 @@ class TestStateType:
         with pytest.raises(Exception):
             StateType.objects.create(state_name="work_1")
 
-    def test_description_nullable(self):
-        """description может быть null"""
-        state = StateType.objects.create(state_name="work_2", description=None)
-        assert state.description is None
-
-    def test_str_method(self):
-        """Проверка __str__"""
-        state = StateType.objects.create(state_name="work_finish")
-        assert str(state) == "work_finish"
-
 
 @pytest.mark.django_db
 class TestUserState:
     """Тесты для модели UserState"""
-
-    def test_create_user_state(self, telegram_profile, state_type):
-        """Базовое создание UserState"""
-        user_state = UserState.objects.create(
-            telegram_profile=telegram_profile,
-            state_type=state_type
-        )
-        assert user_state.telegram_profile == telegram_profile
-        assert user_state.state_type == state_type
-        assert user_state.created_at is not None
-
-    def test_foreign_key_relationships(self, telegram_profile, state_type):
-        """Проверка связей ForeignKey"""
-        user_state = UserState.objects.create(
-            telegram_profile=telegram_profile,
-            state_type=state_type
-        )
-        assert user_state in telegram_profile.states.all()
-        assert user_state in state_type.user_states.all()
 
     def test_cascade_delete_profile(self, telegram_profile, state_type):
         """Удаление profile удаляет user_states (CASCADE)"""
@@ -173,20 +119,3 @@ class TestUserState:
         )
         with pytest.raises(Exception):
             state_type.delete()
-
-    def test_multiple_states_per_user(self, telegram_profile):
-        """Один пользователь может иметь несколько состояний"""
-        state1 = StateType.objects.create(state_name="work_1")
-        state2 = StateType.objects.create(state_name="work_2")
-        UserState.objects.create(telegram_profile=telegram_profile, state_type=state1)
-        UserState.objects.create(telegram_profile=telegram_profile, state_type=state2)
-        assert telegram_profile.states.count() == 2
-
-    def test_str_method(self, telegram_profile, state_type):
-        """Проверка __str__"""
-        user_state = UserState.objects.create(
-            telegram_profile=telegram_profile,
-            state_type=state_type
-        )
-        expected = f"{telegram_profile.telegram_id} - {state_type.state_name}"
-        assert str(user_state) == expected

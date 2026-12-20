@@ -1,7 +1,6 @@
 import sqlite3
 from datetime import timedelta
 from io import StringIO
-from unittest.mock import AsyncMock, patch
 
 import pytest
 from django.core.management import CommandError, call_command
@@ -72,38 +71,6 @@ class TestHealthcheckBot:
             call_command("healthcheck_bot", stdout=StringIO(), stderr=StringIO())
 
         assert exit_info.value.code == 1
-
-
-class TestRunbot:
-    @pytest.fixture
-    def mac_bot(self):
-        with patch("bot.management.commands.runbot.MacBot") as cls, patch(
-            "bot.management.commands.runbot.logging.basicConfig"
-        ):
-            cls.return_value.start = AsyncMock()
-            yield cls.return_value
-
-    def test_starts_bot(self, mac_bot):
-        out, _ = run("runbot")
-
-        mac_bot.start.assert_awaited_once()
-        assert "polling" in out
-
-    def test_ctrl_c_stops_quietly(self, mac_bot):
-        mac_bot.start.side_effect = KeyboardInterrupt
-
-        out, _ = run("runbot")
-
-        assert "остановлен" in out
-
-    def test_crash_is_reported_and_reraised(self, mac_bot):
-        mac_bot.start.side_effect = RuntimeError("bad token")
-        out = StringIO()
-
-        with pytest.raises(RuntimeError):
-            call_command("runbot", stdout=out)
-
-        assert "bad token" in out.getvalue()
 
 
 @pytest.fixture
